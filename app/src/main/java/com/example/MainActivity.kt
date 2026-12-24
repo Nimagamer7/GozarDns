@@ -311,8 +311,12 @@ private fun GozarApp(container: AppContainer) {
                             onDeleteProfile = vm::deleteTunnelProfile,
                             onCheckProfile = vm::checkTunnelProfile,
                             onImportFromClipboard = vm::importDnsttFromText,
-                            onImportSubscriptionUrl = vm::importSubscriptionUrl,
+                            onAddSubscription = vm::addAndSyncSubscription,
+                            onSyncSubscription = vm::syncSubscription,
+                            onSyncAllSubscriptions = vm::syncAllSubscriptions,
+                            onDeleteSubscription = vm::deleteSubscription,
                             onScanResolvers = vm::runResolverScanner,
+                            onApplyResolverToProfile = vm::applyResolverToActiveProfile,
                             onCopyMessage = vm::emitMessage
                         )
                     }

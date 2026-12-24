@@ -8,10 +8,12 @@ import com.example.data.model.DiagnosticReport
 import com.example.data.model.DnsCategory
 import com.example.data.model.DnsServer
 import com.example.data.model.ResolverScanResult
+import com.example.data.model.SubscriptionSource
 import com.example.data.model.TunnelMode
 import com.example.data.model.TunnelProfile
 import com.example.data.model.VpnStatus
 import com.example.network.DnsttProtocol
+import com.example.network.PublicResolversCatalog
 import com.example.vpn.GozarVpnService
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -43,6 +45,8 @@ data class MainUiState(
     val privateDnsStatus: String = "—",
     val tunnelProfiles: List<TunnelProfile> = emptyList(),
     val checkingTunnelIds: Set<Long> = emptySet(),
+    val subscriptions: List<SubscriptionSource> = emptyList(),
+    val syncingSubscriptionIds: Set<Long> = emptySet(),
     val isImportingSubscription: Boolean = false,
     val isScanningResolvers: Boolean = false,
     val resolverScanResults: List<ResolverScanResult> = emptyList(),
@@ -83,6 +87,7 @@ class MainViewModel(
         val currentNetworkLabel: String = "—",
         val privateDnsStatus: String = "—",
         val checkingTunnelIds: Set<Long> = emptySet(),
+        val syncingSubscriptionIds: Set<Long> = emptySet(),
         val isImportingSubscription: Boolean = false,
         val isScanningResolvers: Boolean = false,
         val resolverScanResults: List<ResolverScanResult> = emptyList(),
@@ -96,31 +101,40 @@ class MainViewModel(
         val mode: TunnelMode
     )
 
+    private data class DataBundle(
+        val vpn: VpnStatus,
+        val hist: List<DiagnosticReport>,
+        val tunnels: List<TunnelProfile>,
+        val subs: List<SubscriptionSource>
+    )
+
     val uiState: StateFlow<MainUiState> = combine(
         combine(repo.dnsServers, prefs.selectedDnsId, prefs.selectedTunnelId, prefs.tunnelMode) { servers, selId, tunId, mode ->
             PrefsBundle(servers, selId, tunId, mode)
         },
-        combine(GozarVpnService.status, repo.recentDiagnostics, repo.tunnelProfiles) { vpn, hist, tunnels ->
-            Triple(vpn, hist, tunnels)
+        combine(GozarVpnService.status, repo.recentDiagnostics, repo.tunnelProfiles, repo.subscriptions) { vpn, hist, tunnels, subs ->
+            DataBundle(vpn, hist, tunnels, subs)
         },
         _localState
-    ) { bundle, (vpn, hist, tunnels), local ->
+    ) { bundle, data, local ->
         MainUiState(
             servers = bundle.servers,
             selectedServerId = bundle.selectedDnsId,
             selectedTunnelId = bundle.selectedTunnelId,
             tunnelMode = bundle.mode,
-            vpnStatus = vpn,
+            vpnStatus = data.vpn,
             serverFilter = local.serverFilter,
             testingServerIds = local.testingServerIds,
             isBenchmarkingAll = local.isBenchmarkingAll,
             isRunningDiagnostics = local.isRunningDiagnostics,
-            latestReport = hist.firstOrNull(),
-            diagnosticHistory = hist,
+            latestReport = data.hist.firstOrNull(),
+            diagnosticHistory = data.hist,
             currentNetworkLabel = local.currentNetworkLabel,
             privateDnsStatus = local.privateDnsStatus,
-            tunnelProfiles = tunnels,
+            tunnelProfiles = data.tunnels,
             checkingTunnelIds = local.checkingTunnelIds,
+            subscriptions = data.subs,
+            syncingSubscriptionIds = local.syncingSubscriptionIds,
             isImportingSubscription = local.isImportingSubscription,
             isScanningResolvers = local.isScanningResolvers,
             resolverScanResults = local.resolverScanResults,
@@ -170,6 +184,20 @@ class MainViewModel(
             prefs.setSelectedTunnelId(profile.id)
             _localState.update { it.copy(activeDnsttProbeSummary = profile.lastCheckNote.ifBlank { null }) }
             _events.emit("پروفایل «${profile.name}» انتخاب شد.")
+        }
+    }
+
+    fun applyResolverToActiveProfile(result: ResolverScanResult) {
+        val active = uiState.value.selectedTunnelProfile
+        if (active == null) {
+            emitMessage("ابتدا یک پروفایل dnstt انتخاب کنید تا Resolver روی آن اعمال شود.")
+            return
+        }
+        viewModelScope.launch {
+            val transport = if (result.isDoh) "DoH" else "UDP"
+            val endpoint = if (result.isDoh) result.endpoint else "${result.endpoint}:53"
+            repo.updateTunnelResolver(active.id, endpoint, transport)
+            _events.emit("Resolver «${result.label}» روی پروفایل «${active.name}» تنظیم شد.")
         }
     }
 
@@ -306,7 +334,7 @@ class MainViewModel(
                 transport = transport,
                 mtu = mtu
             )
-            val id = repo.addTunnelProfile(profile)
+            val id = repo.upsertTunnelProfile(profile)
             prefs.setSelectedTunnelId(id)
             _events.emit("پروفایل تونل «${profile.name}» ذخیره و انتخاب شد.")
         }
@@ -347,7 +375,7 @@ class MainViewModel(
         viewModelScope.launch {
             var lastId = -1L
             for (item in parsed) {
-                lastId = repo.addTunnelProfile(
+                lastId = repo.upsertTunnelProfile(
                     TunnelProfile(
                         name = item.name,
                         domain = item.domain,
@@ -359,35 +387,82 @@ class MainViewModel(
                 )
             }
             if (lastId > 0L) prefs.setSelectedTunnelId(lastId)
-            _events.emit("${parsed.size} پروفایل dnstt وارد شد.")
+            _events.emit("${parsed.size} پروفایل dnstt ذخیره/به‌روزرسانی شد.")
         }
     }
 
-    fun importSubscriptionUrl(url: String) {
-        if (_localState.value.isImportingSubscription) return
+    fun addAndSyncSubscription(name: String, url: String) {
         viewModelScope.launch {
-            _localState.update { it.copy(isImportingSubscription = true) }
-            val result = subscriptionImporter.fetchFromUrl(url)
-            _localState.update { it.copy(isImportingSubscription = false) }
-            result.onSuccess { items ->
-                var lastId = -1L
-                for (item in items) {
-                    lastId = repo.addTunnelProfile(
-                        TunnelProfile(
-                            name = item.name,
-                            domain = item.domain,
-                            publicKeyHex = item.publicKeyHex,
-                            resolverEndpoint = item.resolverEndpoint,
-                            transport = item.transport,
-                            mtu = item.mtu
-                        )
-                    )
+            val subId = repo.addSubscription(name, url)
+            val source = SubscriptionSource(id = subId, name = name.trim(), url = url.trim())
+            syncSubscriptionInternal(source)
+        }
+    }
+
+    fun syncSubscription(source: SubscriptionSource) {
+        if (source.id in _localState.value.syncingSubscriptionIds) return
+        viewModelScope.launch { syncSubscriptionInternal(source) }
+    }
+
+    fun syncAllSubscriptions() {
+        val all = uiState.value.subscriptions
+        if (all.isEmpty()) {
+            emitMessage("هنوز لینک اشتراکی ذخیره نشده است.")
+            return
+        }
+        viewModelScope.launch {
+            all.forEach { sub ->
+                if (sub.id !in _localState.value.syncingSubscriptionIds) {
+                    syncSubscriptionInternal(sub)
                 }
-                if (lastId > 0L) prefs.setSelectedTunnelId(lastId)
-                _events.emit("${items.size} پروفایل از لینک اشتراک اضافه شد.")
-            }.onFailure { err ->
-                _events.emit(err.localizedMessage ?: "خطا در دریافت لینک اشتراک")
             }
+        }
+    }
+
+    fun deleteSubscription(source: SubscriptionSource) {
+        viewModelScope.launch {
+            repo.deleteSubscription(source)
+            _events.emit("اشتراک «${source.name}» حذف شد.")
+        }
+    }
+
+    private suspend fun syncSubscriptionInternal(source: SubscriptionSource) {
+        _localState.update {
+            it.copy(
+                isImportingSubscription = true,
+                syncingSubscriptionIds = it.syncingSubscriptionIds + source.id
+            )
+        }
+        val result = subscriptionImporter.fetchFromUrl(source.url)
+        result.onSuccess { items ->
+            var lastId = -1L
+            for (item in items) {
+                lastId = repo.upsertTunnelProfile(
+                    TunnelProfile(
+                        name = item.name,
+                        domain = item.domain,
+                        publicKeyHex = item.publicKeyHex,
+                        resolverEndpoint = item.resolverEndpoint,
+                        transport = item.transport,
+                        mtu = item.mtu
+                    )
+                )
+            }
+            if (lastId > 0L && uiState.value.selectedTunnelId <= 0L) {
+                prefs.setSelectedTunnelId(lastId)
+            }
+            repo.updateSubscriptionSync(source.id, items.size, ok = true)
+            _events.emit("اشتراک «${source.name}»: ${items.size} پروفایل کش شد.")
+        }.onFailure { err ->
+            val msg = err.localizedMessage ?: "خطا در دریافت"
+            repo.updateSubscriptionSync(source.id, source.lastProfileCount, ok = false, error = msg)
+            _events.emit("خطا در «${source.name}»: $msg")
+        }
+        _localState.update {
+            it.copy(
+                syncingSubscriptionIds = it.syncingSubscriptionIds - source.id,
+                isImportingSubscription = (it.syncingSubscriptionIds - source.id).isNotEmpty()
+            )
         }
     }
 
@@ -396,20 +471,19 @@ class MainViewModel(
         viewModelScope.launch {
             _localState.update { it.copy(isScanningResolvers = true) }
             val candidates = buildList {
-                uiState.value.servers.forEach { s ->
+                PublicResolversCatalog.all.forEach { add(it.label to it.endpoint) }
+                uiState.value.servers.filter { it.isCustom }.forEach { s ->
                     add(s.name to s.primaryIp)
                     if (s.supportsDoh) add("${s.name} (DoH)" to s.dohUrl)
                 }
-                add("Cloudflare 1.0.0.1" to "1.0.0.1")
-                add("Google 8.8.4.4" to "8.8.4.4")
-                add("Quad9 Alt" to "149.112.112.112")
             }.distinctBy { it.second }
             val results = diagnostics.scanTunnelResolvers(candidates)
             _localState.update {
                 it.copy(isScanningResolvers = false, resolverScanResults = results)
             }
             val ready = results.count { it.txtReady }
-            _events.emit("اسکن تمام شد: $ready Resolver آماده پاسخ TXT/EDNS0 هستند.")
+            val totalOk = results.count { it.ok }
+            _events.emit("اسکن ${candidates.size} Resolver تمام شد: $ready آماده TXT و $totalOk پاسخ‌دهنده.")
         }
     }
 

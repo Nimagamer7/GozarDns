@@ -15,6 +15,7 @@ class AppContainer(application: Application) {
         AppDatabase::class.java,
         "gozar_dns.db"
     )
+        .addMigrations(AppDatabase.MIGRATION_1_2)
         .fallbackToDestructiveMigration(dropAllTables = true)
         .build()
 
@@ -25,6 +26,7 @@ class AppContainer(application: Application) {
     val repository: GozarRepository = GozarRepository(
         dnsDao = database.dnsDao(),
         tunnelDao = database.tunnelDao(),
+        subscriptionDao = database.subscriptionDao(),
         diagnosticDao = database.diagnosticDao(),
         dnsClient = dnsClient
     )

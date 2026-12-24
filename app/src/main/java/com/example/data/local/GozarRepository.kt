@@ -3,6 +3,7 @@ package com.example.data.local
 import com.example.data.model.DiagnosticReport
 import com.example.data.model.DnsCategory
 import com.example.data.model.DnsServer
+import com.example.data.model.SubscriptionSource
 import com.example.data.model.TunnelProfile
 import com.example.network.DnsClient
 import kotlinx.coroutines.flow.Flow
@@ -10,11 +11,13 @@ import kotlinx.coroutines.flow.Flow
 class GozarRepository(
     private val dnsDao: DnsDao,
     private val tunnelDao: TunnelDao,
+    private val subscriptionDao: SubscriptionDao,
     private val diagnosticDao: DiagnosticDao,
     private val dnsClient: DnsClient
 ) {
     val dnsServers: Flow<List<DnsServer>> = dnsDao.observeAll()
     val tunnelProfiles: Flow<List<TunnelProfile>> = tunnelDao.observeAll()
+    val subscriptions: Flow<List<SubscriptionSource>> = subscriptionDao.observeAll()
     val recentDiagnostics: Flow<List<DiagnosticReport>> = diagnosticDao.observeRecent()
 
     suspend fun seedDefaultsIfEmpty() {
@@ -47,10 +50,47 @@ class GozarRepository(
 
     suspend fun addTunnelProfile(profile: TunnelProfile): Long = tunnelDao.insert(profile)
 
+    suspend fun upsertTunnelProfile(profile: TunnelProfile): Long {
+        val existing = tunnelDao.findByIdentity(profile.domain, profile.publicKeyHex)
+        return if (existing != null) {
+            tunnelDao.update(
+                existing.copy(
+                    name = profile.name,
+                    resolverEndpoint = profile.resolverEndpoint,
+                    transport = profile.transport,
+                    mtu = profile.mtu
+                )
+            )
+            existing.id
+        } else {
+            tunnelDao.insert(profile)
+        }
+    }
+
+    suspend fun updateTunnelResolver(id: Long, endpoint: String, transport: String) {
+        tunnelDao.updateResolver(id, endpoint, transport)
+    }
+
     suspend fun deleteTunnelProfile(profile: TunnelProfile) = tunnelDao.delete(profile)
 
     suspend fun updateTunnelCheck(id: Long, ok: Boolean, note: String) {
         tunnelDao.updateCheckResult(id, ok, note, System.currentTimeMillis())
+    }
+
+    suspend fun addSubscription(name: String, url: String): Long {
+        return subscriptionDao.insert(SubscriptionSource(name = name.trim(), url = url.trim()))
+    }
+
+    suspend fun deleteSubscription(source: SubscriptionSource) = subscriptionDao.delete(source)
+
+    suspend fun updateSubscriptionSync(id: Long, count: Int, ok: Boolean, error: String = "") {
+        subscriptionDao.updateSyncResult(
+            id = id,
+            syncedAt = System.currentTimeMillis(),
+            count = count,
+            ok = ok,
+            error = error
+        )
     }
 
     suspend fun saveDiagnosticReport(report: DiagnosticReport): Long = diagnosticDao.insert(report)

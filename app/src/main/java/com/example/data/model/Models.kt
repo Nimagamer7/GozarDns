@@ -120,3 +120,14 @@ data class ResolverScanResult(
     val latencyMs: Long?,
     val note: String
 )
+
+@Entity(tableName = "subscription_sources")
+data class SubscriptionSource(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val name: String,
+    val url: String,
+    val lastSyncedAt: Long? = null,
+    val lastProfileCount: Int = 0,
+    val lastSyncOk: Boolean? = null,
+    val lastError: String = ""
+)

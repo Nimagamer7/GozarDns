@@ -5,6 +5,7 @@ import android.content.ClipboardManager
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -20,11 +21,13 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.CloudDownload
+import androidx.compose.material.icons.rounded.CloudSync
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.ContentPaste
 import androidx.compose.material.icons.rounded.DeleteOutline
@@ -33,12 +36,16 @@ import androidx.compose.material.icons.rounded.ExpandLess
 import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.Hub
 import androidx.compose.material.icons.rounded.Info
+import androidx.compose.material.icons.rounded.Link
 import androidx.compose.material.icons.rounded.Radar
+import androidx.compose.material.icons.rounded.Sync
 import androidx.compose.material.icons.rounded.Terminal
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -63,8 +70,10 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.data.model.ResolverScanResult
+import com.example.data.model.SubscriptionSource
 import com.example.data.model.TunnelProfile
 import com.example.network.DnsttProtocol
+import com.example.network.PublicResolversCatalog
 import com.example.ui.components.AddTunnelProfileDialog
 import com.example.ui.components.GlassCard
 import com.example.ui.components.LtrMonoText
@@ -81,6 +90,16 @@ import com.example.ui.theme.SlateSurface
 import com.example.ui.theme.TextSecondary
 import com.example.ui.theme.TextTertiary
 import com.example.ui.viewmodel.MainUiState
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+
+private enum class ScanFilter(val labelFa: String) {
+    ALL("همه"),
+    TXT_READY("آماده TXT"),
+    UDP("UDP"),
+    DOH("DoH")
+}
 
 @Composable
 fun TunnelScreen(
@@ -90,8 +109,12 @@ fun TunnelScreen(
     onDeleteProfile: (TunnelProfile) -> Unit,
     onCheckProfile: (TunnelProfile) -> Unit,
     onImportFromClipboard: (String) -> Unit,
-    onImportSubscriptionUrl: (String) -> Unit,
+    onAddSubscription: (String, String) -> Unit,
+    onSyncSubscription: (SubscriptionSource) -> Unit,
+    onSyncAllSubscriptions: () -> Unit,
+    onDeleteSubscription: (SubscriptionSource) -> Unit,
     onScanResolvers: () -> Unit,
+    onApplyResolverToProfile: (ResolverScanResult) -> Unit,
     onCopyMessage: (String) -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -99,6 +122,16 @@ fun TunnelScreen(
     var showAddDialog by remember { mutableStateOf(false) }
     var showSubDialog by remember { mutableStateOf(false) }
     var showServerGuide by remember { mutableStateOf(false) }
+    var scanFilter by remember { mutableStateOf(ScanFilter.ALL) }
+
+    val filteredScanResults = remember(uiState.resolverScanResults, scanFilter) {
+        when (scanFilter) {
+            ScanFilter.ALL -> uiState.resolverScanResults
+            ScanFilter.TXT_READY -> uiState.resolverScanResults.filter { it.txtReady }
+            ScanFilter.UDP -> uiState.resolverScanResults.filter { !it.isDoh }
+            ScanFilter.DOH -> uiState.resolverScanResults.filter { it.isDoh }
+        }
+    }
 
     fun copyText(label: String, text: String) {
         val clipboard = context.getSystemService(ClipboardManager::class.java)
@@ -133,20 +166,20 @@ fun TunnelScreen(
             item {
                 Column {
                     Text(
-                        text = "تونل dnstt و اسکنر Resolver",
+                        text = "تونل dnstt و اشتراک‌ها",
                         style = MaterialTheme.typography.headlineMedium,
                         color = MaterialTheme.colorScheme.onBackground
                     )
                     Spacer(modifier = Modifier.height(2.dp))
                     Text(
-                        text = "ایمپورت اشتراک، اسکن TXT/EDNS0 و راه‌اندازی سرور خارج",
+                        text = "اسکنر ${PublicResolversCatalog.all.size} Resolver عمومی و کش آفلاین لینک‌های اشتراک",
                         style = MaterialTheme.typography.bodySmall,
                         color = TextSecondary
                     )
                 }
             }
 
-            // Quick import row (Clipboard + HTTPS Subscription)
+            // Quick import row
             item {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -169,38 +202,20 @@ fun TunnelScreen(
                     }
                     OutlinedButton(
                         onClick = { showSubDialog = true },
-                        enabled = !uiState.isImportingSubscription,
                         border = BorderStroke(1.dp, SlateCardBorder),
                         modifier = Modifier
                             .weight(1f)
                             .height(48.dp)
-                            .testTag("import_subscription_button")
+                            .testTag("add_subscription_button")
                     ) {
-                        if (uiState.isImportingSubscription) {
-                            CircularProgressIndicator(
-                                modifier = Modifier.size(16.dp),
-                                strokeWidth = 2.dp,
-                                color = SignalCyan
-                            )
-                        } else {
-                            Icon(Icons.Rounded.CloudDownload, null, tint = SignalCyan, modifier = Modifier.size(18.dp))
-                        }
+                        Icon(Icons.Rounded.CloudDownload, null, tint = SignalCyan, modifier = Modifier.size(18.dp))
                         Spacer(modifier = Modifier.width(6.dp))
-                        Text("لینک اشتراک", color = MaterialTheme.colorScheme.onSurface)
+                        Text("افزودن اشتراک", color = MaterialTheme.colorScheme.onSurface)
                     }
                 }
             }
 
-            item {
-                TechnicalNoticeBanner(
-                    title = "پیش‌نیاز واقعی عبور از اینترنت ملی با dnstt",
-                    body = "همان‌طور که ابزارهایی مثل WhiteDNS کار می‌کنند، عبور واقعی ترافیک از بستر DNS به دو چیز نیاز دارد: (۱) سرور dnstt-server روی یک VPS خارج با دامنه NS و کلید عمومی ۶۴ کاراکتری، و (۲) هسته بومی کامپایل‌شده dnstt-client داخل APK. این بخش تمام ابزارهای کلاینتی (ایمپورت dnstt:// و اشتراک HTTPS، اسکنر TXT/EDNS0 و تست واقعی بسته Base32) را فراهم می‌کند.",
-                    accent = SignalAmber,
-                    icon = Icons.Rounded.Info
-                )
-            }
-
-            // Resolver TXT/EDNS0 Scanner
+            // Multi-Subscription Manager with offline caching
             item {
                 GlassCard {
                     Column(
@@ -214,12 +229,97 @@ fun TunnelScreen(
                         ) {
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(
-                                    text = "اسکنر Resolver مناسب dnstt",
+                                    text = "لینک‌های اشتراک ذخیره‌شده",
                                     style = MaterialTheme.typography.titleMedium,
                                     color = MaterialTheme.colorScheme.onSurface
                                 )
                                 Text(
-                                    text = "آزمایش واقعی عبور پرس‌وجوهای TXT و EDNS0 (۱۲۳۲ بایت)",
+                                    text = "پروفایل‌ها پس از همگام‌سازی برای زمان قطعی به‌صورت محلی کش می‌شوند",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = TextSecondary
+                                )
+                            }
+                            if (uiState.subscriptions.isNotEmpty()) {
+                                IconButton(
+                                    onClick = onSyncAllSubscriptions,
+                                    enabled = !uiState.isImportingSubscription,
+                                    modifier = Modifier.testTag("sync_all_subscriptions_button")
+                                ) {
+                                    if (uiState.isImportingSubscription) {
+                                        CircularProgressIndicator(
+                                            modifier = Modifier.size(18.dp),
+                                            strokeWidth = 2.dp,
+                                            color = SignalCyan
+                                        )
+                                    } else {
+                                        Icon(
+                                            Icons.Rounded.CloudSync,
+                                            contentDescription = "به‌روزرسانی همه اشتراک‌ها",
+                                            tint = SignalCyan
+                                        )
+                                    }
+                                }
+                            }
+                        }
+
+                        if (uiState.subscriptions.isEmpty()) {
+                            Surface(
+                                shape = RoundedCornerShape(12.dp),
+                                color = ObsidianVoid.copy(alpha = 0.5f),
+                                border = BorderStroke(1.dp, SlateCardBorder)
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(12.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Icon(Icons.Rounded.Link, null, tint = TextTertiary, modifier = Modifier.size(18.dp))
+                                    Text(
+                                        text = "لینک HTTPS اشتراک معتبر خود را با «افزودن اشتراک» ذخیره کنید.",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = TextTertiary
+                                    )
+                                }
+                            }
+                        } else {
+                            uiState.subscriptions.forEachIndexed { idx, sub ->
+                                if (idx > 0) {
+                                    HorizontalDivider(color = SlateCardBorder.copy(alpha = 0.5f))
+                                }
+                                SubscriptionRow(
+                                    source = sub,
+                                    isSyncing = sub.id in uiState.syncingSubscriptionIds,
+                                    onSync = { onSyncSubscription(sub) },
+                                    onDelete = { onDeleteSubscription(sub) }
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Expanded Public Resolver TXT/EDNS0 Scanner
+            item {
+                GlassCard {
+                    Column(
+                        modifier = Modifier.padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "اسکنر Resolverهای عمومی",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
+                                Text(
+                                    text = "بررسی هم‌زمان ${PublicResolversCatalog.all.size} Resolver برای عبور TXT/EDNS0",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = TextSecondary
                                 )
@@ -250,10 +350,44 @@ fun TunnelScreen(
                         }
 
                         if (uiState.resolverScanResults.isNotEmpty()) {
+                            val txtCount = uiState.resolverScanResults.count { it.txtReady }
+                            val okCount = uiState.resolverScanResults.count { it.ok }
+                            Text(
+                                text = "نتیجه: $txtCount آماده TXT  •  $okCount پاسخ‌دهنده از ${uiState.resolverScanResults.size}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = SignalEmerald
+                            )
+                            Row(
+                                modifier = Modifier.horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                ScanFilter.entries.forEach { f ->
+                                    FilterChip(
+                                        selected = scanFilter == f,
+                                        onClick = { scanFilter = f },
+                                        label = { Text(f.labelFa, style = MaterialTheme.typography.labelSmall) },
+                                        colors = FilterChipDefaults.filterChipColors(
+                                            selectedContainerColor = SignalCyanMuted,
+                                            selectedLabelColor = SignalCyan
+                                        )
+                                    )
+                                }
+                            }
                             HorizontalDivider(color = SlateCardBorder.copy(alpha = 0.6f))
-                            uiState.resolverScanResults.take(6).forEach { res ->
-                                ResolverScanRow(res) {
-                                    copyText(res.label, res.endpoint)
+                            if (filteredScanResults.isEmpty()) {
+                                Text(
+                                    text = "موردی با این فیلتر پیدا نشد.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = TextTertiary
+                                )
+                            } else {
+                                filteredScanResults.take(12).forEach { res ->
+                                    ResolverScanRow(
+                                        result = res,
+                                        hasActiveProfile = uiState.selectedTunnelProfile != null,
+                                        onApply = { onApplyResolverToProfile(res) },
+                                        onCopy = { copyText(res.label, res.endpoint) }
+                                    )
                                 }
                             }
                         }
@@ -262,8 +396,17 @@ fun TunnelScreen(
             }
 
             item {
+                TechnicalNoticeBanner(
+                    title = "پیش‌نیاز واقعی عبور از اینترنت ملی با dnstt",
+                    body = "برای عبور واقعی ترافیک از بستر DNS به یک سرور dnstt-server روی VPS خارج با دامنه NS و کلید عمومی ۶۴ کاراکتری، به همراه هسته بومی کامپایل‌شده dnstt-client داخل APK نیاز است. لینک‌های اشتراک را فقط از منابع مورد اعتماد خود اضافه کنید.",
+                    accent = SignalAmber,
+                    icon = Icons.Rounded.Info
+                )
+            }
+
+            item {
                 Text(
-                    text = "پروفایل‌های dnstt ذخیره‌شده",
+                    text = "پروفایل‌های dnstt ذخیره‌شده (${uiState.tunnelProfiles.size})",
                     style = MaterialTheme.typography.titleMedium,
                     color = MaterialTheme.colorScheme.onSurface
                 )
@@ -433,10 +576,10 @@ fun TunnelScreen(
     }
 
     if (showSubDialog) {
-        SubscriptionUrlDialog(
+        AddSubscriptionDialog(
             onDismiss = { showSubDialog = false },
-            onConfirm = { url ->
-                onImportSubscriptionUrl(url)
+            onConfirm = { name, url ->
+                onAddSubscription(name, url)
                 showSubDialog = false
             }
         )
@@ -444,8 +587,61 @@ fun TunnelScreen(
 }
 
 @Composable
+private fun SubscriptionRow(
+    source: SubscriptionSource,
+    isSyncing: Boolean,
+    onSync: () -> Unit,
+    onDelete: () -> Unit
+) {
+    val formatter = remember { SimpleDateFormat("MM/dd HH:mm", Locale.US) }
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween
+    ) {
+        Column(modifier = Modifier.weight(1f)) {
+            Text(source.name, style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.onSurface)
+            LtrMonoText(source.url, color = TextTertiary, fontSize = 11.sp)
+            Spacer(modifier = Modifier.height(2.dp))
+            val statusLine = when {
+                isSyncing -> "در حال همگام‌سازی…"
+                source.lastSyncOk == true -> {
+                    val time = source.lastSyncedAt?.let { formatter.format(Date(it)) } ?: ""
+                    "${source.lastProfileCount} پروفایل کش‌شده • $time"
+                }
+                source.lastSyncOk == false -> "خطا: ${source.lastError.ifBlank { "عدم دریافت" }}"
+                else -> "همگام‌سازی نشده"
+            }
+            Text(
+                text = statusLine,
+                style = MaterialTheme.typography.labelSmall,
+                color = when (source.lastSyncOk) {
+                    true -> SignalEmerald
+                    false -> SignalCoral
+                    null -> TextSecondary
+                }
+            )
+        }
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            IconButton(onClick = onSync, enabled = !isSyncing) {
+                if (isSyncing) {
+                    CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp, color = SignalCyan)
+                } else {
+                    Icon(Icons.Rounded.Sync, contentDescription = "به‌روزرسانی ${source.name}", tint = SignalCyan, modifier = Modifier.size(20.dp))
+                }
+            }
+            IconButton(onClick = onDelete) {
+                Icon(Icons.Rounded.DeleteOutline, contentDescription = "حذف ${source.name}", tint = SignalCoral, modifier = Modifier.size(20.dp))
+            }
+        }
+    }
+}
+
+@Composable
 private fun ResolverScanRow(
     result: ResolverScanResult,
+    hasActiveProfile: Boolean,
+    onApply: () -> Unit,
     onCopy: () -> Unit
 ) {
     val badgeColor = when {
@@ -456,38 +652,37 @@ private fun ResolverScanRow(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clickable(onClick = onCopy),
+            .clickable(onClick = onCopy)
+            .padding(vertical = 4.dp),
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically
     ) {
         Column(modifier = Modifier.weight(1f)) {
-            Text(result.label, style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.onSurface)
-            LtrMonoText(result.endpoint, color = TextTertiary, fontSize = 11.sp)
-        }
-        Spacer(modifier = Modifier.width(8.dp))
-        Column(horizontalAlignment = Alignment.End) {
-            Surface(
-                shape = RoundedCornerShape(8.dp),
-                color = badgeColor.copy(alpha = 0.14f)
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
+                Text(result.label, style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.onSurface)
                 if (result.latencyMs != null) {
                     LtrMonoText(
                         text = "${result.latencyMs}ms",
                         color = badgeColor,
                         fontSize = 11.sp,
-                        fontWeight = FontWeight.Bold,
-                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp)
-                    )
-                } else {
-                    Text(
-                        text = "قطع",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = badgeColor,
-                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp)
+                        fontWeight = FontWeight.Bold
                     )
                 }
             }
-            Text(result.note, style = MaterialTheme.typography.labelSmall, color = TextSecondary)
+            LtrMonoText(result.endpoint, color = TextTertiary, fontSize = 10.5.sp)
+            Text(result.note, style = MaterialTheme.typography.labelSmall, color = badgeColor)
+        }
+        if (result.ok && hasActiveProfile) {
+            TextButton(onClick = onApply) {
+                Text("اعمال", style = MaterialTheme.typography.labelMedium, color = SignalCyan)
+            }
+        } else {
+            IconButton(onClick = onCopy) {
+                Icon(Icons.Rounded.ContentCopy, contentDescription = "کپی ${result.endpoint}", tint = TextSecondary, modifier = Modifier.size(18.dp))
+            }
         }
     }
 }
@@ -525,28 +720,37 @@ private fun CommandCopyBox(
 }
 
 @Composable
-private fun SubscriptionUrlDialog(
+private fun AddSubscriptionDialog(
     onDismiss: () -> Unit,
-    onConfirm: (String) -> Unit
+    onConfirm: (String, String) -> Unit
 ) {
+    var name by remember { mutableStateOf("") }
     var url by remember { mutableStateOf("") }
     var errorMsg by remember { mutableStateOf<String?>(null) }
 
     AlertDialog(
         onDismissRequest = onDismiss,
         containerColor = SlateElevated,
-        title = { Text("دریافت از لینک اشتراک HTTPS", style = MaterialTheme.typography.titleLarge) },
+        title = { Text("افزودن لینک اشتراک HTTPS", style = MaterialTheme.typography.titleLarge) },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text(
-                    text = "لینک HTTPS حاوی پروفایل‌های dnstt:// (متنی یا Base64) را وارد کنید:",
+                    text = "لینک اشتراک معتبر حاوی پروفایل‌های dnstt:// (متنی یا Base64) را وارد کنید تا ذخیره و برای زمان قطعی کش شود:",
                     style = MaterialTheme.typography.bodySmall,
                     color = TextSecondary
                 )
                 OutlinedTextField(
+                    value = name,
+                    onValueChange = { name = it; errorMsg = null },
+                    label = { Text("نام منبع اشتراک *") },
+                    placeholder = { Text("مثلاً اشتراک شخصی") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                OutlinedTextField(
                     value = url,
                     onValueChange = { url = it; errorMsg = null },
-                    label = { Text("آدرس اشتراک") },
+                    label = { Text("آدرس HTTPS *") },
                     placeholder = { Text("https://example.com/dnstt-sub.txt") },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()
@@ -559,14 +763,17 @@ private fun SubscriptionUrlDialog(
         confirmButton = {
             Button(
                 onClick = {
-                    if (!url.trim().startsWith("https://", ignoreCase = true)) {
-                        errorMsg = "لینک باید با https:// شروع شود."
-                    } else {
-                        onConfirm(url.trim())
+                    val trimmedUrl = url.trim()
+                    when {
+                        name.trim().isEmpty() -> errorMsg = "نام منبع اشتراک را وارد کنید."
+                        !trimmedUrl.startsWith("https://", ignoreCase = true) ->
+                            errorMsg = "لینک باید با https:// شروع شود."
+                        else -> onConfirm(name.trim(), trimmedUrl)
                     }
-                }
+                },
+                modifier = Modifier.testTag("save_subscription_button")
             ) {
-                Text("دریافت")
+                Text("ذخیره و همگام‌سازی")
             }
         },
         dismissButton = {
