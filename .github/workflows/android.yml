@@ -7,6 +7,9 @@ on:
     branches: [ main, master ]
   workflow_dispatch:
 
+permissions:
+  contents: write
+
 jobs:
   build:
     name: Build & Test Debug APK
@@ -62,9 +65,32 @@ jobs:
       - name: Build Debug APK
         run: ./gradlew :app:assembleDebug --stacktrace
 
+      - name: Prepare APK file for upload
+        run: |
+          mkdir -p dist
+          APK_PATH=$(find app/build/outputs/apk/debug -name "*.apk" | head -n 1)
+          if [ -z "$APK_PATH" ]; then
+            echo "No APK found!"
+            exit 1
+          fi
+          cp "$APK_PATH" dist/Gozar-Dns-debug.apk
+          ls -lh dist/Gozar-Dns-debug.apk
+
       - name: Upload Debug APK artifact
         uses: actions/upload-artifact@v4
         with:
           name: Gozar-Dns-Debug-APK
-          path: app/build/outputs/apk/debug/*.apk
+          path: dist/Gozar-Dns-debug.apk
           if-no-files-found: error
+
+      - name: Publish APK to GitHub Releases
+        if: github.event_name != 'pull_request'
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: latest
+          name: "Gozar Dns (Latest APK)"
+          body: "بیلد خودکار از آخرین commit: `${{ github.sha }}`"
+          files: dist/Gozar-Dns-debug.apk
+          make_latest: "true"
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
