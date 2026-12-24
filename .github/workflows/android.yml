@@ -1,4 +1,4 @@
-name: Build Android APK
+name: Build Android Release APK
 
 on:
   push:
@@ -12,7 +12,7 @@ permissions:
 
 jobs:
   build:
-    name: Build & Test Debug APK
+    name: Build & Publish Release APK
     runs-on: ubuntu-latest
 
     steps:
@@ -38,7 +38,7 @@ jobs:
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
 
-      - name: Prepare debug keystore
+      - name: Prepare debug keystore for unit tests
         run: |
           if [ -f debug.keystore.base64 ]; then
             tr -d '\r\n ' < debug.keystore.base64 | base64 -d > debug.keystore
@@ -53,7 +53,42 @@ jobs:
               -keysize 2048 \
               -validity 10000 \
               -dname "CN=Android Debug,O=Android,C=US"
-            echo "Generated fallback debug.keystore"
+          fi
+
+      - name: Prepare release signing keystore
+        id: release_key
+        env:
+          RELEASE_KEYSTORE_BASE64: ${{ secrets.RELEASE_KEYSTORE_BASE64 }}
+          STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: |
+          KEYSTORE_FILE="$RUNNER_TEMP/my-upload-key.jks"
+          if [ -n "$RELEASE_KEYSTORE_BASE64" ] && [ -n "$STORE_PASSWORD" ] && [ -n "$KEY_PASSWORD" ]; then
+            printf '%s' "$RELEASE_KEYSTORE_BASE64" | tr -d '\r\n ' | base64 -d > "$KEYSTORE_FILE"
+            echo "KEYSTORE_PATH=$KEYSTORE_FILE" >> "$GITHUB_ENV"
+            echo "STORE_PASSWORD=$STORE_PASSWORD" >> "$GITHUB_ENV"
+            echo "KEY_PASSWORD=$KEY_PASSWORD" >> "$GITHUB_ENV"
+            echo "using_secrets=true" >> "$GITHUB_OUTPUT"
+            echo "Configured release signing from GitHub Secrets."
+          else
+            # Generate a temporary throwaway signing key so CI release build still succeeds.
+            # Set RELEASE_KEYSTORE_BASE64, STORE_PASSWORD, and KEY_PASSWORD in GitHub Secrets for a permanent key.
+            FALLBACK_PASS="$(openssl rand -hex 16)"
+            echo "::add-mask::$FALLBACK_PASS"
+            keytool -genkeypair -noprompt \
+              -keystore "$KEYSTORE_FILE" \
+              -storepass "$FALLBACK_PASS" \
+              -alias upload \
+              -keypass "$FALLBACK_PASS" \
+              -keyalg RSA \
+              -keysize 2048 \
+              -validity 10000 \
+              -dname "CN=Gozar Dns,O=GozarDns,C=IR"
+            echo "KEYSTORE_PATH=$KEYSTORE_FILE" >> "$GITHUB_ENV"
+            echo "STORE_PASSWORD=$FALLBACK_PASS" >> "$GITHUB_ENV"
+            echo "KEY_PASSWORD=$FALLBACK_PASS" >> "$GITHUB_ENV"
+            echo "using_secrets=false" >> "$GITHUB_OUTPUT"
+            echo "Generated temporary release keystore (add GitHub Secrets for persistent signing)."
           fi
 
       - name: Ensure gradlew is executable
@@ -62,35 +97,35 @@ jobs:
       - name: Run unit tests
         run: ./gradlew :app:testDebugUnitTest --stacktrace
 
-      - name: Build Debug APK
-        run: ./gradlew :app:assembleDebug --stacktrace
+      - name: Build Release APK
+        run: ./gradlew :app:assembleRelease --stacktrace
 
-      - name: Prepare APK file for upload
+      - name: Prepare Release APK file for upload
         run: |
           mkdir -p dist
-          APK_PATH=$(find app/build/outputs/apk/debug -name "*.apk" | head -n 1)
+          APK_PATH=$(find app/build/outputs/apk/release -name "*.apk" | head -n 1)
           if [ -z "$APK_PATH" ]; then
-            echo "No APK found!"
+            echo "No release APK found!"
             exit 1
           fi
-          cp "$APK_PATH" dist/Gozar-Dns-debug.apk
-          ls -lh dist/Gozar-Dns-debug.apk
+          cp "$APK_PATH" dist/Gozar-Dns-release.apk
+          ls -lh dist/Gozar-Dns-release.apk
 
-      - name: Upload Debug APK artifact
+      - name: Upload Release APK artifact
         uses: actions/upload-artifact@v4
         with:
-          name: Gozar-Dns-Debug-APK
-          path: dist/Gozar-Dns-debug.apk
+          name: Gozar-Dns-Release-APK
+          path: dist/Gozar-Dns-release.apk
           if-no-files-found: error
 
-      - name: Publish APK to GitHub Releases
+      - name: Publish Release APK to GitHub Releases
         if: github.event_name != 'pull_request'
         uses: softprops/action-gh-release@v2
         with:
           tag_name: latest
-          name: "Gozar Dns (Latest APK)"
-          body: "بیلد خودکار از آخرین commit: `${{ github.sha }}`"
-          files: dist/Gozar-Dns-debug.apk
+          name: "Gozar Dns (Release APK)"
+          body: "نسخه Release ساخته‌شده از آخرین commit: `${{ github.sha }}`"
+          files: dist/Gozar-Dns-release.apk
           make_latest: "true"
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
