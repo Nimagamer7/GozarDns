@@ -6,6 +6,7 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -24,13 +25,13 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Dns
+import androidx.compose.material.icons.rounded.Hub
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.NetworkCheck
 import androidx.compose.material.icons.rounded.QueryStats
 import androidx.compose.material.icons.rounded.Speed
 import androidx.compose.material.icons.rounded.SwapHoriz
 import androidx.compose.material.icons.rounded.Timer
-import androidx.compose.material.icons.rounded.WarningAmber
 import androidx.compose.material.icons.rounded.Wifi
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -57,7 +58,6 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalInspectionMode
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -94,6 +94,10 @@ fun HomeScreen(
 ) {
     val vpn = uiState.vpnStatus
     val selected = uiState.selectedServer
+    val activeProfile = uiState.selectedTunnelProfile
+    val isDnsttMode = uiState.tunnelMode == TunnelMode.DNSTT
+    val isCheckingActiveProfile = activeProfile != null && activeProfile.id in uiState.checkingTunnelIds
+
     val previewPainter = if (LocalInspectionMode.current) {
         painterResource(R.drawable.img_radar_backdrop_1798116093845)
     } else null
@@ -121,7 +125,6 @@ fun HomeScreen(
     }
 
     Box(modifier = modifier.fillMaxSize()) {
-        // Subtle atmospheric radar backdrop
         AsyncImage(
             model = R.drawable.img_radar_backdrop_1798116093845,
             contentDescription = null,
@@ -148,7 +151,7 @@ fun HomeScreen(
             modifier = Modifier
                 .fillMaxSize()
                 .verticalScroll(rememberScrollState())
-                .padding(horizontal = 20.dp, vertical = 14.dp),
+                .padding(horizontal = 18.dp, vertical = 10.dp),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
             Column(
@@ -168,7 +171,7 @@ fun HomeScreen(
                             color = MaterialTheme.colorScheme.onBackground
                         )
                         Text(
-                            text = "مسیر امن DNS و پایش اختلال شبکه",
+                            text = "مدیریت DoH، اسکنر Resolver و پروفایل dnstt",
                             style = MaterialTheme.typography.bodySmall,
                             color = TextSecondary
                         )
@@ -179,7 +182,7 @@ fun HomeScreen(
                         border = BorderStroke(1.dp, SlateCardBorder)
                     ) {
                         Row(
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+                            modifier = Modifier.padding(horizontal = 11.dp, vertical = 6.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
@@ -187,7 +190,7 @@ fun HomeScreen(
                                 imageVector = Icons.Rounded.Wifi,
                                 contentDescription = null,
                                 tint = SignalCyan,
-                                modifier = Modifier.size(15.dp)
+                                modifier = Modifier.size(14.dp)
                             )
                             Text(
                                 text = uiState.currentNetworkLabel,
@@ -198,22 +201,38 @@ fun HomeScreen(
                     }
                 }
 
-                Spacer(modifier = Modifier.height(18.dp))
+                Spacer(modifier = Modifier.height(10.dp))
 
                 // Status Pill
-                val (statusColor, statusText) = when (vpn.phase) {
-                    ConnectionPhase.CONNECTED -> SignalEmerald to "متصل — هدایت DNS فعال است"
-                    ConnectionPhase.CONNECTING -> SignalCyan to "در حال راه‌اندازی رابط DNS…"
-                    ConnectionPhase.ERROR -> SignalCoral to (vpn.errorMessage ?: "خطا در برقراری اتصال")
-                    ConnectionPhase.DISCONNECTED -> TextSecondary to "آماده اتصال"
+                val orbPhase = when {
+                    isDnsttMode && isCheckingActiveProfile -> ConnectionPhase.CONNECTING
+                    else -> vpn.phase
                 }
+                val (statusColor, statusText) = when {
+                    isDnsttMode && isCheckingActiveProfile ->
+                        SignalCyan to "در حال ارسال تست واقعی TXT/EDNS0…"
+                    isDnsttMode && activeProfile == null ->
+                        SignalAmber to "پروفایل dnstt انتخاب نشده"
+                    isDnsttMode && activeProfile?.lastCheckOk == true ->
+                        SignalAmber to "Resolver سالم — نیازمند هسته بومی dnstt"
+                    isDnsttMode ->
+                        SignalCyan to "حالت تست آمادگی تونل dnstt"
+                    vpn.phase == ConnectionPhase.CONNECTED ->
+                        SignalEmerald to "متصل — هدایت DNS فعال است"
+                    vpn.phase == ConnectionPhase.CONNECTING ->
+                        SignalCyan to "در حال راه‌اندازی رابط DNS…"
+                    vpn.phase == ConnectionPhase.ERROR ->
+                        SignalCoral to (vpn.errorMessage ?: "خطا در برقراری اتصال")
+                    else -> TextSecondary to "آماده اتصال"
+                }
+
                 Surface(
                     shape = RoundedCornerShape(50),
                     color = statusColor.copy(alpha = 0.14f),
                     border = BorderStroke(1.dp, statusColor.copy(alpha = 0.4f))
                 ) {
                     Row(
-                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp),
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 5.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
@@ -232,31 +251,40 @@ fun HomeScreen(
                     }
                 }
 
-                Spacer(modifier = Modifier.height(10.dp))
+                Spacer(modifier = Modifier.height(4.dp))
 
                 // Central animated power orb
                 RadarPowerOrb(
-                    phase = vpn.phase,
+                    phase = orbPhase,
                     onClick = onToggleConnection
                 )
 
-                Spacer(modifier = Modifier.height(10.dp))
+                Spacer(modifier = Modifier.height(4.dp))
 
-                // Protocol mode toggle (DoH vs UDP)
+                // 3-way Protocol Mode Selector (DoH / UDP / dnstt)
                 Row(
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    modifier = Modifier.horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     TunnelMode.entries.forEach { mode ->
                         val isSelected = uiState.tunnelMode == mode
-                        val enabled = mode == TunnelMode.UDP || (selected?.supportsDoh == true)
+                        val enabled = when (mode) {
+                            TunnelMode.DOH -> vpn.phase != ConnectionPhase.CONNECTED && (selected?.supportsDoh == true)
+                            TunnelMode.UDP -> vpn.phase != ConnectionPhase.CONNECTED
+                            TunnelMode.DNSTT -> vpn.phase != ConnectionPhase.CONNECTED
+                        }
                         FilterChip(
                             selected = isSelected,
-                            enabled = vpn.phase != ConnectionPhase.CONNECTED && enabled,
+                            enabled = enabled,
                             onClick = { onSelectMode(mode) },
                             leadingIcon = {
                                 Icon(
-                                    imageVector = if (mode == TunnelMode.DOH) Icons.Rounded.Lock else Icons.Rounded.Dns,
+                                    imageVector = when (mode) {
+                                        TunnelMode.DOH -> Icons.Rounded.Lock
+                                        TunnelMode.UDP -> Icons.Rounded.Dns
+                                        TunnelMode.DNSTT -> Icons.Rounded.Hub
+                                    },
                                     contentDescription = null,
                                     modifier = Modifier.size(16.dp)
                                 )
@@ -277,19 +305,19 @@ fun HomeScreen(
                     }
                 }
 
-                Spacer(modifier = Modifier.height(16.dp))
+                Spacer(modifier = Modifier.height(10.dp))
 
-                // Active Resolver Selector Card
+                // Active Resolver / Active dnstt Profile Card
                 GlassCard(
                     modifier = Modifier
                         .clip(RoundedCornerShape(20.dp))
-                        .clickable(onClick = onNavigateToServers)
+                        .clickable(onClick = if (isDnsttMode) onNavigateToTunnel else onNavigateToServers)
                         .testTag("active_server_card")
                 ) {
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(horizontal = 16.dp, vertical = 14.dp),
+                            .padding(horizontal = 14.dp, vertical = 12.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {
@@ -300,47 +328,61 @@ fun HomeScreen(
                             Surface(
                                 shape = RoundedCornerShape(12.dp),
                                 color = SignalCyanMuted.copy(alpha = 0.7f),
-                                modifier = Modifier.size(44.dp)
+                                modifier = Modifier.size(42.dp)
                             ) {
                                 Box(contentAlignment = Alignment.Center) {
                                     Icon(
-                                        imageVector = Icons.Rounded.Dns,
+                                        imageVector = if (isDnsttMode) Icons.Rounded.Hub else Icons.Rounded.Dns,
                                         contentDescription = null,
                                         tint = SignalCyan,
-                                        modifier = Modifier.size(22.dp)
+                                        modifier = Modifier.size(21.dp)
                                     )
                                 }
                             }
                             Spacer(modifier = Modifier.width(12.dp))
                             Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = selected?.name ?: "در حال بارگذاری…",
-                                    style = MaterialTheme.typography.titleMedium,
-                                    color = MaterialTheme.colorScheme.onSurface
-                                )
-                                Spacer(modifier = Modifier.height(2.dp))
-                                LtrMonoText(
-                                    text = if (uiState.tunnelMode == TunnelMode.DOH && selected?.supportsDoh == true) {
-                                        selected.dohUrl
-                                    } else {
-                                        selected?.primaryIp ?: "—"
-                                    },
-                                    color = TextSecondary,
-                                    fontSize = 11.5.sp
-                                )
+                                if (isDnsttMode) {
+                                    Text(
+                                        text = activeProfile?.name ?: "پروفایل dnstt اضافه کنید",
+                                        style = MaterialTheme.typography.titleMedium,
+                                        color = MaterialTheme.colorScheme.onSurface
+                                    )
+                                    Spacer(modifier = Modifier.height(2.dp))
+                                    LtrMonoText(
+                                        text = activeProfile?.domain ?: "dnstt://domain?pubkey=...",
+                                        color = TextSecondary,
+                                        fontSize = 11.sp
+                                    )
+                                } else {
+                                    Text(
+                                        text = selected?.name ?: "در حال بارگذاری…",
+                                        style = MaterialTheme.typography.titleMedium,
+                                        color = MaterialTheme.colorScheme.onSurface
+                                    )
+                                    Spacer(modifier = Modifier.height(2.dp))
+                                    LtrMonoText(
+                                        text = if (uiState.tunnelMode == TunnelMode.DOH && selected?.supportsDoh == true) {
+                                            selected.dohUrl
+                                        } else {
+                                            selected?.primaryIp ?: "—"
+                                        },
+                                        color = TextSecondary,
+                                        fontSize = 11.sp
+                                    )
+                                }
                             }
                         }
                         Spacer(modifier = Modifier.width(8.dp))
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Text(
-                                text = "تغییر",
+                                text = if (isDnsttMode) "مدیریت" else "تغییر",
                                 style = MaterialTheme.typography.labelMedium,
                                 color = SignalCyan
                             )
                             Spacer(modifier = Modifier.width(4.dp))
                             Icon(
                                 imageVector = Icons.Rounded.SwapHoriz,
-                                contentDescription = "تغییر سرور DNS",
+                                contentDescription = "تغییر",
                                 tint = SignalCyan,
                                 modifier = Modifier.size(18.dp)
                             )
@@ -348,7 +390,7 @@ fun HomeScreen(
                     }
                 }
 
-                Spacer(modifier = Modifier.height(12.dp))
+                Spacer(modifier = Modifier.height(10.dp))
 
                 // Live Telemetry Grid
                 Row(
@@ -378,7 +420,7 @@ fun HomeScreen(
                     )
                 }
 
-                Spacer(modifier = Modifier.height(14.dp))
+                Spacer(modifier = Modifier.height(12.dp))
 
                 // Quick action buttons
                 Row(
@@ -413,30 +455,40 @@ fun HomeScreen(
                             .testTag("home_tunnel_button")
                     ) {
                         Text(
-                            text = "پروفایل تونل DNS",
+                            text = "پروفایل و اسکنر",
                             style = MaterialTheme.typography.labelLarge,
                             color = MaterialTheme.colorScheme.onSurface
                         )
                     }
                 }
 
-                Spacer(modifier = Modifier.height(14.dp))
+                Spacer(modifier = Modifier.height(12.dp))
 
-                // Technical honesty banner about national blackout vs DNS routing
+                // Live dnstt probe result when available in dnstt mode
                 AnimatedVisibility(
-                    visible = true,
+                    visible = isDnsttMode && !uiState.activeDnsttProbeSummary.isNullOrBlank(),
                     enter = fadeIn(),
                     exit = fadeOut()
                 ) {
-                    TechnicalNoticeBanner(
-                        title = "نکته فنی مهم درباره اینترنت ملی",
-                        body = "حالت DoH / DNS امن فقط اختلال و دستکاری DNS را رفع می‌کند و برای قطعی کامل مسیریابی بین‌الملل کافی نیست. برای عبور واقعی از اینترنت ملی با DNS Tunnel (مثل dnstt) به یک سرور خارج از کشور و دامنه با رکورد NS اختصاصی نیاز دارید.",
-                        accent = SignalAmber,
-                        icon = Icons.Rounded.WarningAmber
-                    )
+                    Column {
+                        TechnicalNoticeBanner(
+                            title = "نتیجه آخرین تست واقعی dnstt TXT",
+                            body = uiState.activeDnsttProbeSummary.orEmpty(),
+                            accent = if (activeProfile?.lastCheckOk == true) SignalEmerald else SignalCoral,
+                            icon = Icons.Rounded.Hub
+                        )
+                        Spacer(modifier = Modifier.height(10.dp))
+                    }
                 }
 
-                Spacer(modifier = Modifier.height(12.dp))
+                TechnicalNoticeBanner(
+                    title = "وضعیت واقعی تونل dnstt",
+                    body = "در Gozar Dns پروتکل Base32/TXT/EDNS0، ایمپورت لینک dnstt:// و اشتراک HTTPS، اسکنر Resolver و راهنمای ساخت سرور dnstt اضافه شده است. برای عبور واقعی کل ترافیک اینترنت ملی به سرور dnstt-server روی VPS خارج از کشور و کامپایل هسته بومی dnstt-client (با Go/NDK) نیاز است.",
+                    accent = SignalAmber,
+                    icon = Icons.Rounded.Hub
+                )
+
+                Spacer(modifier = Modifier.height(10.dp))
             }
         }
     }

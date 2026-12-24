@@ -32,6 +32,7 @@ object DnsPacketCodec {
         val answerCount: Int,
         val firstIpv4: String?,
         val nsCount: Int,
+        val txtRecords: List<ByteArray> = emptyList(),
         val rawBytes: ByteArray
     ) {
         val isSuccess: Boolean get() = rcode == 0
@@ -89,7 +90,8 @@ object DnsPacketCodec {
         }
 
         var firstIpv4: String? = null
-        // Parse answers looking for first IPv4 A record
+        val txtRecords = mutableListOf<ByteArray>()
+        // Parse answers looking for IPv4 A records and TXT records
         for (i in 0 until anCount) {
             offset = skipDomainName(data, offset, length) ?: break
             if (offset + 10 > length) break
@@ -103,6 +105,18 @@ object DnsPacketCodec {
                 val c = data[offset + 2].toInt() and 0xFF
                 val d = data[offset + 3].toInt() and 0xFF
                 firstIpv4 = "$a.$b.$c.$d"
+            } else if (type == TYPE_TXT && rdLength > 0) {
+                val recordOut = ByteArrayOutputStream(rdLength)
+                var txtPos = offset
+                val txtEnd = offset + rdLength
+                while (txtPos < txtEnd) {
+                    val strLen = data[txtPos].toInt() and 0xFF
+                    txtPos++
+                    if (txtPos + strLen > txtEnd) break
+                    recordOut.write(data, txtPos, strLen)
+                    txtPos += strLen
+                }
+                txtRecords.add(recordOut.toByteArray())
             }
             offset += rdLength
         }
@@ -113,6 +127,7 @@ object DnsPacketCodec {
             answerCount = anCount,
             firstIpv4 = firstIpv4,
             nsCount = nsCount,
+            txtRecords = txtRecords,
             rawBytes = data.copyOf(length)
         )
     }

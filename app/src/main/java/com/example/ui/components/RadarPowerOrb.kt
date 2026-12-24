@@ -109,7 +109,7 @@ fun RadarPowerOrb(
 
     Box(
         modifier = modifier
-            .size(228.dp)
+            .size(192.dp)
             .scale(scale),
         contentAlignment = Alignment.Center
     ) {
@@ -203,7 +203,7 @@ fun RadarPowerOrb(
 
         Box(
             modifier = Modifier
-                .size(138.dp)
+                .size(118.dp)
                 .clip(CircleShape)
                 .semantics { contentDescription = actionLabel }
                 .testTag("power_orb_button")

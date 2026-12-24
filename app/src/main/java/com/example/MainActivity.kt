@@ -161,6 +161,16 @@ private fun GozarApp(container: AppContainer) {
     }
 
     fun handleToggleVpn() {
+        if (uiState.tunnelMode == com.example.data.model.TunnelMode.DNSTT) {
+            val profile = uiState.selectedTunnelProfile
+            if (profile == null) {
+                currentDestination = AppDestination.TUNNEL
+                vm.emitMessage("ابتدا یک پروفایل dnstt اضافه یا ایمپورت کنید.")
+            } else {
+                vm.checkTunnelProfile(profile)
+            }
+            return
+        }
         val phase = uiState.vpnStatus.phase
         if (phase == ConnectionPhase.CONNECTED || phase == ConnectionPhase.CONNECTING) {
             GozarVpnService.stop(context)
@@ -296,9 +306,13 @@ private fun GozarApp(container: AppContainer) {
                         )
                         AppDestination.TUNNEL -> TunnelScreen(
                             uiState = uiState,
+                            onSelectProfile = vm::selectTunnelProfile,
                             onAddProfile = vm::addTunnelProfile,
                             onDeleteProfile = vm::deleteTunnelProfile,
                             onCheckProfile = vm::checkTunnelProfile,
+                            onImportFromClipboard = vm::importDnsttFromText,
+                            onImportSubscriptionUrl = vm::importSubscriptionUrl,
+                            onScanResolvers = vm::runResolverScanner,
                             onCopyMessage = vm::emitMessage
                         )
                     }

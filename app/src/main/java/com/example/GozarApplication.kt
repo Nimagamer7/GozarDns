@@ -7,6 +7,7 @@ import com.example.data.local.GozarRepository
 import com.example.data.local.UserPreferences
 import com.example.network.DnsClient
 import com.example.network.NetworkDiagnosticsEngine
+import com.example.network.SubscriptionImporter
 
 class AppContainer(application: Application) {
     val database: AppDatabase = Room.databaseBuilder(
@@ -20,6 +21,7 @@ class AppContainer(application: Application) {
     val dnsClient: DnsClient = DnsClient()
     val preferences: UserPreferences = UserPreferences(application)
     val diagnosticsEngine: NetworkDiagnosticsEngine = NetworkDiagnosticsEngine(application, dnsClient)
+    val subscriptionImporter: SubscriptionImporter = SubscriptionImporter()
     val repository: GozarRepository = GozarRepository(
         dnsDao = database.dnsDao(),
         tunnelDao = database.tunnelDao(),

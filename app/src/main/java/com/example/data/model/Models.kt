@@ -12,7 +12,8 @@ enum class DnsCategory(val labelFa: String) {
 
 enum class TunnelMode(val labelFa: String, val shortLabel: String) {
     DOH("DoH رمزنگاری‌شده", "DoH"),
-    UDP("UDP مستقیم", "UDP")
+    UDP("UDP مستقیم", "UDP"),
+    DNSTT("تونل dnstt", "dnstt")
 }
 
 enum class ConnectionPhase {
@@ -108,4 +109,14 @@ data class TunnelReadinessResult(
     val resolverLatencyMs: Long?,
     val nsRecordsFound: Boolean,
     val summaryFa: String
+)
+
+data class ResolverScanResult(
+    val label: String,
+    val endpoint: String,
+    val isDoh: Boolean,
+    val ok: Boolean,
+    val txtReady: Boolean,
+    val latencyMs: Long?,
+    val note: String
 )

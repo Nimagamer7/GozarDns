@@ -159,14 +159,24 @@ class NetworkDiagnosticsEngine(
     }
 
     suspend fun probeTunnelReadiness(profile: TunnelProfile): TunnelReadinessResult {
+        val probeNonce = ByteArray(8) { (it * 31 + 7).toByte() }
+        val tunnelQname = DnsttProtocol.buildTunnelQueryDomain(probeNonce, profile.domain)
+        val txtQueryPacket = DnsttProtocol.buildTxtQueryWithEdns(tunnelQname, profile.mtu)
+
         val resolverResult = if (profile.transport.equals("DoH", ignoreCase = true) &&
             profile.resolverEndpoint.startsWith("https://")
         ) {
-            dnsClient.resolveDomainDoh(profile.resolverEndpoint, profile.domain, DnsPacketCodec.TYPE_NS)
+            dnsClient.forwardDoh(profile.resolverEndpoint, txtQueryPacket).mapCatching { raw ->
+                val parsed = DnsPacketCodec.parseDnsResponse(raw.responseBytes) ?: error("پاسخ DoH نامعتبر")
+                parsed to raw.latencyMs
+            }
         } else {
             val hostIp = profile.resolverEndpoint.substringBefore(':').trim()
             if (DnsPacketCodec.isValidIpv4(hostIp)) {
-                dnsClient.resolveDomainUdp(hostIp, profile.domain, DnsPacketCodec.TYPE_NS, timeoutMs = 3000)
+                dnsClient.forwardUdp(hostIp, 53, txtQueryPacket, timeoutMs = 3000).mapCatching { raw ->
+                    val parsed = DnsPacketCodec.parseDnsResponse(raw.responseBytes) ?: error("پاسخ UDP نامعتبر")
+                    parsed to raw.latencyMs
+                }
             } else {
                 Result.failure(IllegalArgumentException("نشانی Resolver نامعتبر است"))
             }
@@ -179,26 +189,80 @@ class NetworkDiagnosticsEngine(
                 resolverOk = false,
                 resolverLatencyMs = null,
                 nsRecordsFound = false,
-                summaryFa = "عدم پاسخ از Resolver ($err). سرور DNS دیگری را امتحان کنید."
+                summaryFa = "عدم پاسخ Resolver ($err) به درخواست TXT/EDNS0. Resolver دیگری را با اسکنر بررسی کنید."
             )
         }
 
         val (parsed, latency) = pair
-        val hasNsOrAnswer = parsed.answerCount > 0 || parsed.nsCount > 0
+        val hasRecords = parsed.answerCount > 0 || parsed.nsCount > 0 || parsed.txtRecords.isNotEmpty()
         val summary = when {
-            parsed.isSuccess && hasNsOrAnswer ->
-                "Resolver با تأخیر ${latency}ms پاسخ داد و رکورد دامنه تونل یافت شد. برای برقراری کامل تونل dnstt به اجرای سرور dnstt-server روی سرور خارج و هسته بومی کلاینت نیاز است."
+            parsed.isSuccess && parsed.txtRecords.isNotEmpty() ->
+                "پاسخ واقعی TXT از Resolver در ${latency}ms دریافت شد (${parsed.txtRecords.size} رکورد). مسیر برای کلاینت بومی dnstt-client آماده است."
+            parsed.isSuccess && hasRecords ->
+                "Resolver در ${latency}ms درخواست Base32/EDNS0 را پذیرفت (NS/Answer: ${parsed.nsCount + parsed.answerCount}). برای انتقال واقعی IP روی تونل باید هسته بومی dnstt-client و سرور dnstt-server فعال باشند."
+            parsed.rcode == 3 ->
+                "Resolver در ${latency}ms پاسخ NXDOMAIN داد — یعنی Resolver فعال است اما پاسخ TXT از سرور dnstt برنگشت (ممکن است سرور خاموش باشد یا رکورد NS ثبت نشده باشد)."
             parsed.isSuccess ->
-                "Resolver در ${latency}ms در دسترس است، اما رکورد NS/پاسخ برای این دامنه برنگشت. تنظیمات DNS دامنه را بررسی کنید."
+                "Resolver در ${latency}ms پاسخ داد (NOERROR) ولی رکورد TXT برای این دامنه خالی بود. وضعیت dnstt-server را روی سرور بررسی کنید."
             else ->
-                "Resolver پاسخ داد (RCODE ${parsed.rcode}) در ${latency}ms."
+                "Resolver در ${latency}ms پاسخ RCODE=${parsed.rcode} داد."
         }
         return TunnelReadinessResult(
             resolverOk = true,
             resolverLatencyMs = latency,
-            nsRecordsFound = hasNsOrAnswer,
+            nsRecordsFound = hasRecords,
             summaryFa = summary
         )
+    }
+
+    suspend fun scanTunnelResolvers(
+        candidates: List<Pair<String, String>>
+    ): List<com.example.data.model.ResolverScanResult> = coroutineScope {
+        candidates.map { (label, endpoint) ->
+            async {
+                val isDoh = endpoint.startsWith("https://", ignoreCase = true)
+                val query = DnsttProtocol.buildTxtQueryWithEdns("google.com", 1232)
+                val res = if (isDoh) {
+                    dnsClient.forwardDoh(endpoint, query)
+                } else {
+                    dnsClient.forwardUdp(endpoint, 53, query, timeoutMs = 2400)
+                }
+                val raw = res.getOrNull()
+                if (raw == null) {
+                    com.example.data.model.ResolverScanResult(
+                        label = label,
+                        endpoint = endpoint,
+                        isDoh = isDoh,
+                        ok = false,
+                        txtReady = false,
+                        latencyMs = null,
+                        note = "بدون پاسخ"
+                    )
+                } else {
+                    val parsed = DnsPacketCodec.parseDnsResponse(raw.responseBytes)
+                    val txtOk = parsed?.isSuccess == true && parsed.txtRecords.isNotEmpty()
+                    com.example.data.model.ResolverScanResult(
+                        label = label,
+                        endpoint = endpoint,
+                        isDoh = isDoh,
+                        ok = parsed != null,
+                        txtReady = txtOk,
+                        latencyMs = raw.latencyMs,
+                        note = when {
+                            txtOk -> "پاسخ TXT و EDNS0 سالم"
+                            parsed?.isSuccess == true -> "پاسخ‌دهنده (بدون TXT)"
+                            parsed != null -> "RCODE ${parsed.rcode}"
+                            else -> "پاسخ نامعتبر"
+                        }
+                    )
+                }
+            }
+        }.map { it.await() }
+            .sortedWith(
+                compareByDescending<com.example.data.model.ResolverScanResult> { it.txtReady }
+                    .thenByDescending { it.ok }
+                    .thenBy { it.latencyMs ?: Long.MAX_VALUE }
+            )
     }
 
     private suspend fun probeHttp(url: String): ProbeResult = withContext(Dispatchers.IO) {
