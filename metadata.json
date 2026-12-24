@@ -1,0 +1,6 @@
+{
+  "name": "Gozar Dns",
+  "description": "مدیریت هوشمند DNS امن (DoH)، عیب‌یابی وضعیت اینترنت بین‌الملل و پروفایل تونل DNS روی اندروید",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
